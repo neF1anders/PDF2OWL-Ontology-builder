@@ -1,0 +1,6 @@
+streamlit
+pypdf
+spacy
+networkx
+pyvis
+owlapy

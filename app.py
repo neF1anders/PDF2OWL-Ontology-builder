@@ -19,12 +19,10 @@ st.title("PDF → OWL Ontology (with owlready2)")
 
 uploaded_file = st.file_uploader("Upload a PDF", type="pdf")
 if uploaded_file is not None:
-    # Save uploaded file temporarily
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
         tmp.write(uploaded_file.read())
         tmp_path = tmp.name
 
-    # Extract text
     reader = pypdf.PdfReader(tmp_path)
     text = "\n".join([page.extract_text() for page in reader.pages if page.extract_text()])
     os.unlink(tmp_path)
@@ -50,6 +48,7 @@ if uploaded_file is not None:
 
     # ---------------------Collect triples----------------------
     triples = []
+    edge_checker = set()
     for token in doc:
         if token.dep_ in ("nsubj", "nsubjpass") and token.head.pos_ == "VERB":
             subj = token.text.lower().strip().replace(" ", "_")
@@ -61,6 +60,8 @@ if uploaded_file is not None:
                     break
             if obj and subj in chunk_texts and obj in chunk_texts:
                 triples.append((subj, verb, obj))
+                edge_checker.add(subj)
+                edge_checker.add(obj)
 
     if not chunk_texts:
         st.warning("No noun chunks found – cannot build ontology.")
@@ -97,7 +98,8 @@ if uploaded_file is not None:
     # Add nodes
     for cls_name in classes:
         display_name = chunk_map.get(cls_name, cls_name)
-        G.add_node(cls_name, label=display_name, shape="box")
+        if cls_name in edge_checker:
+            G.add_node(cls_name, label=display_name, shape="box")
     
     # Add edges
     for subj, verb, obj in triples:
@@ -106,6 +108,8 @@ if uploaded_file is not None:
     # Visualize
     net = Network(height="500px", width="100%", bgcolor="#ffffff", font_color="black")
     net.from_nx(G)
+    for edge in net.edges:
+        edge['arrows'] = 'to'
     
     with tempfile.NamedTemporaryFile(delete=False, suffix=".html") as tmp_html:
         net.save_graph(tmp_html.name)

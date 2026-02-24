@@ -1,25 +1,21 @@
 import streamlit as st
 import pypdf
 import spacy
-from owlapy import iri
-from owlready2 import OWLOntologyManager_Owlready2
-from owlapy.owl_property import OWLObjectProperty 
-from owlapy.class_expression import OWLClass
-from owlapy.rdf import RDF
+from owlready2 import *
 import networkx as nx
 from pyvis.network import Network
 import tempfile
 import os
-from collections import defaultdict
+import types
 
 # Load spaCy model
 try:
-    nlp = spacy.load("en_core_web_sm")
+    nlp = spacy.load("en_core_web_lg")
 except OSError:
-    st.error("spaCy model not found. Please run: python -m spacy download en_core_web_sm")
+    st.error("spaCy model not found. Please run: python -m spacy download en_core_web_lg")
     st.stop()
 
-st.title("PDF → OWL Ontology (with OWLAPY)")
+st.title("PDF → OWL Ontology (with owlready2)")
 
 uploaded_file = st.file_uploader("Upload a PDF", type="pdf")
 if uploaded_file is not None:
@@ -43,23 +39,21 @@ if uploaded_file is not None:
     # Process with spaCy
     doc = nlp(text)
 
-    # Collect noun chunks (as candidate classes)
+    # Collect noun chunks
     chunk_texts = set()
-    chunk_map = {}  # Store original display text
+    chunk_map = {}
     for chunk in doc.noun_chunks:
-        # Store both normalized and original versions
         norm = chunk.text.lower().strip().replace(" ", "_")
         if norm and len(norm) > 1:
             chunk_texts.add(norm)
             chunk_map[norm] = chunk.text
 
-    # Collect subject-verb-object triples
-    triples = []  # (subject_norm, verb_lemma, object_norm)
+    # ---------------------Collect triples----------------------
+    triples = []
     for token in doc:
         if token.dep_ in ("nsubj", "nsubjpass") and token.head.pos_ == "VERB":
             subj = token.text.lower().strip().replace(" ", "_")
             verb = token.head.lemma_
-            # Find object
             obj = None
             for child in token.head.children:
                 if child.dep_ in ("dobj", "pobj", "attr") and child != token:
@@ -72,85 +66,52 @@ if uploaded_file is not None:
         st.warning("No noun chunks found – cannot build ontology.")
         st.stop()
 
-    # -------------------- Build OWL ontology with OWLAPY --------------------
-    manager = OWLOntologyManager_Owlready2()
-    onto = manager.create_ontology(iri.create("http://example.org/test.owl"))
-
-    # Create classes for each noun chunk
-    classes = {}
-    for chunk in chunk_texts:
-        class_iri = iri.create(f"http://example.org/test.owl#{chunk}")
-        cls = OWLClass(class_iri, onto)
-        classes[chunk] = cls
-
-    # Create object properties for verbs and add subclass axioms
-    properties = {}
-    for subj, verb, obj in triples:
-        # Get or create object property
-        prop_iri = iri.create(f"http://example.org/test.owl#{verb}")
-        if verb not in properties:
-            prop = OWLObjectProperty(prop_iri, onto)
-            properties[verb] = prop
-        else:
-            prop = properties[verb]
-
-                # Add axiom: subj ⊑ ∃ prop.obj
-        # Create a restriction (∃ prop.obj)
-        restriction = OWLObjectSomeValuesFrom(prop, classes[obj])
+    # --------------Create ontology with owlready2--------------
+    onto = get_ontology("http://example.org/test.owl")
+    
+    with onto:
+        # Create classes
+        classes = {}
+        for chunk in chunk_texts:
+            # Create class with safe name
+            class_name = chunk.replace("-", "_").replace(".", "_")
+            classes[chunk] = types.new_class(class_name, (Thing,))
         
-        # Add the subclass axiom
-        axiom = OWLSubClassOfAxiom(classes[subj], restriction)
-        onto.add_axiom(axiom)
+        # Create object properties and add axioms
+        for subj, verb, obj in triples:
+            # Create property if it doesn't exist
+            if verb not in onto.__dict__:
+                prop = types.new_class(verb, (ObjectProperty,))
+            else:
+                prop = onto.__dict__[verb]
+            
+            # Add restriction: subj ⊑ ∃ prop.obj
+            # In owlready2, we can use:
+            classes[subj].is_a.append(prop.only(classes[obj]))
 
-    st.success(f"Ontology built with {len(classes)} classes and {len(properties)} properties.")
+    st.success(f"Ontology built with {len(classes)} classes")
 
-    # -------------------- Build graph for visualization --------------------
+    # ------------------Build graph and visualize--------------------
     G = nx.DiGraph()
-
-    # Add class nodes
+    
+    # Add nodes
     for cls_name in classes:
         display_name = chunk_map.get(cls_name, cls_name)
-        G.add_node(cls_name, label=display_name, title=display_name, shape="box")
-
-    # Add edges from triples
+        G.add_node(cls_name, label=display_name, shape="box")
+    
+    # Add edges
     for subj, verb, obj in triples:
         G.add_edge(subj, obj, label=verb)
 
-    if G.number_of_nodes() == 0:
-        st.warning("No graph could be built.")
-        st.stop()
-
-    # Visualize with pyvis
+    # Visualize
     net = Network(height="500px", width="100%", bgcolor="#ffffff", font_color="black")
     net.from_nx(G)
-    net.set_options("""
-    var options = {
-      edges: {
-        arrows: { to: { enabled: true } },
-        color: { inherit: 'both' },
-        smooth: false,
-        font: { align: 'middle' }
-      },
-      physics: { enabled: true },
-      nodes: { shape: 'box' }
-    }
-    """)
-
-    # Save HTML to a temporary file and read it
+    
     with tempfile.NamedTemporaryFile(delete=False, suffix=".html") as tmp_html:
         net.save_graph(tmp_html.name)
         with open(tmp_html.name, 'r', encoding='utf-8') as f:
             html_data = f.read()
         os.unlink(tmp_html.name)
 
-    st.subheader("Ontology Graph (Classes and Object Properties)")
+    st.subheader("Ontology Graph")
     st.components.v1.html(html_data, height=550)
-
-    # Optionally show OWL serialization
-    if st.checkbox("Show OWL (RDF/XML)"):
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".owl") as tmp_owl:
-            onto.save(tmp_owl.name, format="rdfxml")
-            with open(tmp_owl.name, 'r') as f:
-                owl_data = f.read()
-            os.unlink(tmp_owl.name)
-        st.code(owl_data[:2000] + ("..." if len(owl_data) > 2000 else ""), language="xml")

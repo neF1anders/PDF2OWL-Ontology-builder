@@ -3,4 +3,5 @@ pypdf
 spacy
 networkx
 pyvis
-owlapy
+#owlapy
+owlready2
